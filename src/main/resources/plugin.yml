@@ -1,10 +1,10 @@
 name: StepixHub
-version: '0.2'
+version: '0.3'
 main: cz.stepix.hub.StepixHub
 api-version: '1.21'
 load: POSTWORLD
 commands:
   money:
-    description: Zobrazi penize v Money Civilizaci
+    description: Shows Money Civilization balance
   upgrade:
-    description: Vylepsi krumpac v Money Civilizaci
+    description: Upgrades Money Civilization pickaxe
