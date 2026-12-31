@@ -17,9 +17,11 @@ import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.type.Bed;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -49,6 +51,10 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scoreboard.Criteria;
+import org.bukkit.scoreboard.DisplaySlot;
+import org.bukkit.scoreboard.Objective;
+import org.bukkit.scoreboard.Scoreboard;
 
 public class StepixHub
 extends JavaPlugin
@@ -121,8 +127,11 @@ implements Listener {
     private final Random random = new Random();
     private final Set<UUID> waiting = new HashSet<>();
     private final Map<UUID, Location> checkpoints = new HashMap<>();
+    private final Map<UUID, Integer> parkourLevel = new HashMap<>();
+    private final Map<UUID, Long> parkourStart = new HashMap<>();
     private boolean spawningNpc;
     private int lavaY = 58;
+    private int bwTick = 0;
     private YamlConfiguration islands;
 
     @Override
@@ -130,7 +139,7 @@ implements Listener {
         new File(this.getDataFolder(), "players").mkdirs();
         this.islands = this.load(new File(this.getDataFolder(), "islands.yml"));
         if (this.islands == null) {
-            throw new IllegalStateException("Poskozeny islands.yml");
+            throw new IllegalStateException("Corrupted islands.yml");
         }
         for (String name : WORLDS) {
             World w = Bukkit.getWorld(name);
@@ -153,52 +162,212 @@ implements Listener {
             }
         }
 
-        this.spawnNpc(-15, SURV, "\u00a7a\u00a7lSURVIVAL");
-        this.spawnNpc(-12, ONE, "\u00a7b\u00a7lONEBLOCK");
-        this.spawnNpc(-9, SKY, "\u00a7e\u00a7lSKYBLOCK");
-        this.spawnNpc(-6, SUMO, "\u00a7c\u00a7lSUMO");
-        this.spawnNpc(-3, PARKOUR, "\u00a7a\u00a7lPARKOUR");
-        this.spawnNpc(0, TNTRUN, "\u00a76\u00a7lTNT RUN");
-        this.spawnNpc(3, LAVA, "\u00a74\u00a7lFLOOR IS LAVA");
-        this.spawnNpc(6, KBFFA, "\u00a7d\u00a7lKB FFA");
-        this.spawnNpc(9, BEDWARS, "\u00a7f\u00a7lBEDWARS");
-        this.spawnNpc(12, MONEYCIV, "\u00a76\u00a7lMONEY CIV");
+        this.spawnNpc(-15, SURV, "§a§lSURVIVAL");
+        this.spawnNpc(-12, ONE, "§b§lONEBLOCK");
+        this.spawnNpc(-9, SKY, "§e§lSKYBLOCK");
+        this.spawnNpc(-6, SUMO, "§c§lSUMO");
+        this.spawnNpc(-3, PARKOUR, "§a§lPARKOUR");
+        this.spawnNpc(0, TNTRUN, "§6§lTNT RUN");
+        this.spawnNpc(3, LAVA, "§4§lFLOOR IS LAVA");
+        this.spawnNpc(6, KBFFA, "§d§lKB FFA");
+        this.spawnNpc(9, BEDWARS, "§f§lBEDWARS");
+        this.spawnNpc(12, MONEYCIV, "§6§lMONEY CIV");
 
-        Bukkit.getScheduler().runTaskTimer(this, this::tickLava, 100L, 100L);
+        Bukkit.getScheduler().runTaskTimer(this, this::tickLava, 80L, 80L);
+        Bukkit.getScheduler().runTaskTimer(this, this::updateAllHud, 20L, 20L);
+    }
+
+    private void updateAllHud() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            this.updateHud(p);
+        }
+    }
+
+    private void updateHud(Player p) {
+        String g = group(p.getWorld());
+        Scoreboard sb = Bukkit.getScoreboardManager().getNewScoreboard();
+        Objective obj = sb.registerNewObjective("stepix_hud", Criteria.DUMMY, "§6§lSTEPIX§f§lHUB");
+        obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+
+        int online = p.getWorld().getPlayers().size();
+        int line = 12;
+
+        setLine(obj, "§7----------------", line--);
+        setLine(obj, "§fMode: §e" + modeTitle(g), line--);
+        setLine(obj, "§fPlayers: §a" + online, line--);
+
+        switch (g) {
+            case "oneblock" -> {
+                int broken = this.islands.getInt("broken." + p.getUniqueId(), 0);
+                int lvl = Math.max(1, (broken / 20) + 1);
+                String phase = broken < 100 ? "Meadow" : broken < 250 ? "Caves" : broken < 500 ? "Frost" : broken < 800 ? "Nether" : "End";
+                setLine(obj, "§fLevel: §b" + lvl + " §7(" + phase + ")", line--);
+                setLine(obj, "§fBlocks: §e" + broken, line--);
+                setLine(obj, "§fNext lvl: §a" + (20 - (broken % 20)), line--);
+            }
+            case "moneyciv" -> {
+                double bal = this.balance(p);
+                int lvl = this.pickLevel(p);
+                double cost = lvl * 100.0;
+                setLine(obj, "§fBalance: §a$" + (int) bal, line--);
+                setLine(obj, "§fPickaxe: §6Lv." + lvl, line--);
+                setLine(obj, "§fUpgrade: §e$" + (int) cost, line--);
+                setLine(obj, "§7Cmd: /upgrade", line--);
+            }
+            case "floorislava" -> {
+                setLine(obj, "§fLava Y: §c" + lavaY, line--);
+                setLine(obj, "§fYour Y: §e" + p.getLocation().getBlockY(), line--);
+                setLine(obj, "§fStatus: §6" + (online >= 2 ? "Match" : "Solo practice"), line--);
+            }
+            case "parkour" -> {
+                int lvl = this.parkourLevel.getOrDefault(p.getUniqueId(), 0);
+                long sec = (System.currentTimeMillis() - this.parkourStart.getOrDefault(p.getUniqueId(), System.currentTimeMillis())) / 1000L;
+                setLine(obj, "§fLevel: §a" + lvl + "/25", line--);
+                setLine(obj, "§fTime: §e" + sec + "s", line--);
+                setLine(obj, "§fDistance: §b" + Math.max(0, p.getLocation().getBlockZ()) + "m", line--);
+            }
+            case "sumo", "kbffa", "bedwars" -> {
+                setLine(obj, "§fStatus: §6" + (online >= 2 ? "Match live" : "Lobby / Solo"), line--);
+                setLine(obj, "§fYour Y: §e" + p.getLocation().getBlockY(), line--);
+            }
+            case "tntrun" -> {
+                setLine(obj, "§fStatus: §6" + (online >= 2 ? "Match live" : "Solo run"), line--);
+                setLine(obj, "§fVoid reset: §eY<45", line--);
+            }
+            default -> {
+                setLine(obj, "§fStatus: §aOnline", line--);
+                setLine(obj, "§fReturn: §e/hub", line--);
+            }
+        }
+        setLine(obj, "§7--------------- ", line--);
+        setLine(obj, "§eplay.stepixsmp.net", line);
+        p.setScoreboard(sb);
+    }
+
+    private void setLine(Objective obj, String text, int score) {
+        obj.getScore(text).setScore(score);
+    }
+
+    private String modeTitle(String g) {
+        return switch (g) {
+            case "hub" -> "Hub";
+            case "oneblock" -> "OneBlock";
+            case "skyblock" -> "Skyblock";
+            case "sumo" -> "Sumo";
+            case "parkour" -> "Parkour";
+            case "tntrun" -> "TNT Run";
+            case "floorislava" -> "Floor is Lava";
+            case "kbffa" -> "KB FFA";
+            case "bedwars" -> "BedWars";
+            case "moneyciv" -> "Money Civ";
+            default -> "Survival";
+        };
     }
 
     private void tickLava() {
         World w = Bukkit.getWorld(LAVA);
-        if (w == null || w.getPlayers().isEmpty()) {
-            return;
-        }
-        if (lavaY > 95) {
-            lavaY = 58;
-        }
-        for (int x = -12; x <= 12; x++) {
-            for (int z = -12; z <= 12; z++) {
-                Block b = w.getBlockAt(x, lavaY, z);
-                if (b.getType() == Material.AIR) {
-                    b.setType(Material.LAVA, false);
+        if (w != null && !w.getPlayers().isEmpty()) {
+            if (lavaY > 92) {
+                for (int y = 58; y <= 94; y++) {
+                    for (int x = -18; x <= 18; x++) {
+                        for (int z = -18; z <= 18; z++) {
+                            Block b = w.getBlockAt(x, y, z);
+                            if (b.getType() == Material.LAVA) {
+                                b.setType(Material.AIR, false);
+                            }
+                        }
+                    }
+                }
+                lavaY = 58;
+            }
+            for (int x = -18; x <= 18; x++) {
+                for (int z = -18; z <= 18; z++) {
+                    Block b = w.getBlockAt(x, lavaY, z);
+                    if (b.getType() == Material.AIR) {
+                        b.setType(Material.LAVA, false);
+                    }
                 }
             }
+            lavaY++;
         }
-        lavaY++;
+
+        World bw = Bukkit.getWorld(BEDWARS);
+        if (bw != null && !bw.getPlayers().isEmpty()) {
+            bwTick++;
+            bw.dropItemNaturally(new Location(bw, 0.5, Y + 1.5, 0.5), new ItemStack(Material.IRON_INGOT, 1));
+            if (bwTick % 3 == 0) {
+                bw.dropItemNaturally(new Location(bw, 0.5, Y + 1.5, 0.5), new ItemStack(Material.GOLD_INGOT, 1));
+            }
+        }
+    }
+
+    private void buildParkourCourse(World w) {
+        for (int x = -2; x <= 2; x++) {
+            for (int z = 0; z <= 4; z++) {
+                w.getBlockAt(x, Y, z).setType(Material.QUARTZ_BLOCK, false);
+            }
+        }
+
+        int curY = Y;
+        int curZ = 6;
+
+        for (int lvl = 1; lvl <= 25; lvl++) {
+            Material padMat = (lvl % 5 == 0) ? Material.EMERALD_BLOCK : Material.LIME_CONCRETE;
+            Material jumpMat = switch (lvl % 4) {
+                case 0 -> Material.POLISHED_ANDESITE;
+                case 1 -> Material.SMOOTH_STONE;
+                case 2 -> Material.OAK_PLANKS;
+                default -> Material.LIGHT_BLUE_CONCRETE;
+            };
+
+            for (int dx = -1; dx <= 1; dx++) {
+                w.getBlockAt(dx, curY, curZ).setType(padMat, false);
+            }
+
+            int steps = (lvl <= 8) ? 2 : 3;
+            for (int s = 1; s <= steps; s++) {
+                int zPos = curZ + s * 2;
+                int xOffset = (lvl >= 6 && s == 2) ? ((lvl % 2 == 0) ? 1 : -1) : 0;
+                int yPos = curY + ((lvl % 3 == 0 && s == steps) ? 1 : 0);
+
+                if (lvl >= 15 && s == 1) {
+                    w.getBlockAt(xOffset, yPos, zPos).setType(Material.OAK_FENCE, false);
+                    w.getBlockAt(xOffset, yPos + 1, zPos).setType(Material.OAK_PRESSURE_PLATE, false);
+                } else {
+                    w.getBlockAt(xOffset, yPos, zPos).setType(jumpMat, false);
+                }
+                curY = yPos;
+            }
+
+            curZ += steps * 2 + 2;
+        }
+
+        for (int x = -3; x <= 3; x++) {
+            for (int z = curZ; z <= curZ + 4; z++) {
+                w.getBlockAt(x, curY, z).setType(Material.GOLD_BLOCK, false);
+            }
+        }
     }
 
     private void buildArena(World w, String name) {
         if (name.equals(HUB) || name.equals(ONE) || name.equals(SKY)) {
             return;
         }
+        if (name.equals(PARKOUR)) {
+            if (w.getBlockAt(0, Y, 6).getType() == Material.AIR) {
+                this.buildParkourCourse(w);
+            }
+            w.setSpawnLocation(0, Y + 2, 2);
+            return;
+        }
         if (w.getBlockAt(0, Y, 0).getType() != Material.AIR) {
             return;
         }
         if (name.equals(MONEYCIV)) {
-            for (int x = -6; x <= 6; x++) {
-                for (int z = -6; z <= 6; z++) {
-                    w.getBlockAt(x, Y, z).setType(Material.SMOOTH_STONE, false);
-                    for (int y = Y - 6; y < Y; y++) {
-                        Material ore = switch (this.random.nextInt(12)) {
+            for (int x = -8; x <= 8; x++) {
+                for (int z = -8; z <= 8; z++) {
+                    for (int y = Y - 6; y <= Y; y++) {
+                        Material ore = switch (this.random.nextInt(10)) {
                             case 0, 1 -> Material.COAL_ORE;
                             case 2, 3 -> Material.IRON_ORE;
                             case 4 -> Material.GOLD_ORE;
@@ -210,30 +379,74 @@ implements Listener {
                     }
                 }
             }
-            w.setSpawnLocation(0, Y + 1, 0);
+            w.setSpawnLocation(0, Y + 2, 0);
             return;
         }
+        if (name.equals(LAVA)) {
+            for (int x = -18; x <= 18; x++) {
+                for (int z = -18; z <= 18; z++) {
+                    w.getBlockAt(x, 57, z).setType(Material.OBSIDIAN, false);
+                }
+            }
+            int[][] towers = { {-8, -8}, {8, -8}, {-8, 8}, {8, 8}, {0, 0} };
+            for (int[] t : towers) {
+                for (int h = 58; h <= 86; h += 4) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            w.getBlockAt(t[0] + dx, h, t[1] + dz).setType(Material.STONE_BRICKS, false);
+                        }
+                    }
+                }
+            }
+            w.setSpawnLocation(0, 60, 0);
+            return;
+        }
+        if (name.equals(TNTRUN)) {
+            for (int x = -14; x <= 14; x++) {
+                for (int z = -14; z <= 14; z++) {
+                    w.getBlockAt(x, Y, z).setType(Material.TNT, false);
+                    w.getBlockAt(x, Y - 7, z).setType(Material.SAND, false);
+                }
+            }
+            w.setSpawnLocation(0, Y + 2, 0);
+            return;
+        }
+        if (name.equals(BEDWARS)) {
+            for (int x = -28; x <= 28; x++) {
+                for (int z = -8; z <= 8; z++) {
+                    Material m = Math.abs(x) <= 6 ? Material.QUARTZ_BLOCK
+                        : x < 0 ? Material.RED_WOOL : Material.BLUE_WOOL;
+                    w.getBlockAt(x, Y, z).setType(m, false);
+                }
+            }
+            placeBed(w, -24, Y + 1, 0, Material.RED_BED);
+            placeBed(w, 24, Y + 1, 0, Material.BLUE_BED);
+            w.setSpawnLocation(-22, Y + 2, 0);
+            return;
+        }
+        int r = name.equals(SUMO) ? 10 : 14;
         Material floor = switch (name) {
             case SUMO -> Material.WHITE_CONCRETE;
-            case PARKOUR -> Material.LIME_CONCRETE;
-            case TNTRUN -> Material.TNT;
-            case LAVA -> Material.STONE_BRICKS;
             case KBFFA -> Material.SANDSTONE;
-            case BEDWARS -> Material.RED_WOOL;
             default -> Material.QUARTZ_BLOCK;
         };
-        int r = name.equals(SUMO) ? 6 : 12;
         for (int x = -r; x <= r; x++) {
             for (int z = -r; z <= r; z++) {
-                w.getBlockAt(x, Y, z).setType(floor, false);
+                if (x * x + z * z <= r * r) {
+                    w.getBlockAt(x, Y, z).setType(floor, false);
+                }
             }
         }
-        if (name.equals(PARKOUR)) {
-            for (int i = 1; i <= 5; i++) {
-                w.getBlockAt(0, Y + i, i * 4).setType(Material.LIGHT_WEIGHTED_PRESSURE_PLATE, false);
-            }
+        w.setSpawnLocation(0, Y + 2, 0);
+    }
+
+    private void placeBed(World w, int x, int y, int z, Material bedMat) {
+        Block b = w.getBlockAt(x, y, z);
+        b.setType(bedMat, false);
+        if (b.getBlockData() instanceof Bed bed) {
+            bed.setPart(Bed.Part.FOOT);
+            b.setBlockData(bed, false);
         }
-        w.setSpawnLocation(0, Y + 1, 0);
     }
 
     private Location hubSpawn() {
@@ -403,7 +616,7 @@ implements Listener {
                 this.spawningNpc = true;
                 Entity mob = w.spawnEntity(mobLoc, mobs[this.random.nextInt(mobs.length)]);
                 this.spawningNpc = false;
-                p.sendMessage("\u00a7aOneBlock \u00a77| Objevilo se \u00a7e" + mob.getType().name());
+                p.sendMessage("§aOneBlock §7| Spawned §e" + mob.getType().name());
             }
         }, 1L);
     }
@@ -436,7 +649,7 @@ implements Listener {
             cfg.load(file);
             return cfg;
         } catch (Exception e) {
-            this.getLogger().severe("Nelze nacist " + file + ": " + e);
+            this.getLogger().severe("Cannot load " + file + ": " + e);
             return null;
         }
     }
@@ -448,7 +661,7 @@ implements Listener {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             return true;
         } catch (IOException e) {
-            this.getLogger().severe("Nelze ulozit " + file + ": " + e);
+            this.getLogger().severe("Cannot save " + file + ": " + e);
             return false;
         }
     }
@@ -520,7 +733,7 @@ implements Listener {
         ItemStack pick = new ItemStack(mat);
         ItemMeta meta = pick.getItemMeta();
         if (meta != null) {
-            meta.setDisplayName("\u00a76Money Krumpac Lv." + lvl);
+            meta.setDisplayName("§6Money Pickaxe Lv." + lvl);
             meta.addEnchant(Enchantment.EFFICIENCY, Math.min(lvl, 10), true);
             pick.setItemMeta(meta);
         }
@@ -583,7 +796,7 @@ implements Listener {
             return true;
         }
         if (name.equals("money")) {
-            p.sendMessage("\u00a76Money Civ \u00a77| Zustatek: \u00a7a$" + (int) this.balance(p));
+            p.sendMessage("§6Money Civ §7| Balance: §a$" + (int) this.balance(p));
             return true;
         }
         if (name.equals("upgrade")) {
@@ -591,14 +804,14 @@ implements Listener {
             double cost = lvl * 100.0;
             double bal = this.balance(p);
             if (bal < cost) {
-                p.sendMessage("\u00a7cPotrebujes $" + (int) cost + " na level " + (lvl + 1) + ".");
+                p.sendMessage("§cNeed $" + (int) cost + " for level " + (lvl + 1) + ".");
                 return true;
             }
             cfg.set("moneyciv.balance", bal - cost);
             cfg.set("moneyciv.pick_level", lvl + 1);
             this.save(cfg, this.playerFile(p));
             this.givePickaxe(p, lvl + 1);
-            p.sendMessage("\u00a7aKrumpac vylepsen na level " + (lvl + 1) + "!");
+            p.sendMessage("§aPickaxe upgraded to level " + (lvl + 1) + "!");
             return true;
         }
         return true;
@@ -660,7 +873,7 @@ implements Listener {
             if (!this.waiting.add(p.getUniqueId())) {
                 return;
             }
-            p.sendMessage("\u00a7eTeleport na spawn za 3 sekundy, pri zraneni se zrusi.");
+            p.sendMessage("§eTeleporting to spawn in 3s; damage cancels it.");
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (this.waiting.remove(p.getUniqueId()) && p.isOnline()) {
                     this.goHub(p);
@@ -668,7 +881,7 @@ implements Listener {
             }, 60L);
         } else if (!g.equals("survival") && !ALLOWED.contains(cmd)) {
             e.setCancelled(true);
-            p.sendMessage("\u00a7cTenhle prikaz funguje jen v survivalu.");
+            p.sendMessage("§cThis command only works in survival.");
         }
     }
 
@@ -699,7 +912,7 @@ implements Listener {
         return switch (g) {
             case "survival", "bedwars" -> true;
             case "hub", "sumo", "parkour", "tntrun", "floorislava", "kbffa" -> p.getGameMode() == GameMode.CREATIVE;
-            case "moneyciv" -> b.getY() < Y && b.getY() >= Y - 6 && Math.abs(b.getX()) <= 6 && Math.abs(b.getZ()) <= 6;
+            case "moneyciv" -> b.getY() <= Y && b.getY() >= Y - 6 && Math.abs(b.getX()) <= 8 && Math.abs(b.getZ()) <= 8;
             default -> {
                 int idx = this.islandIndex(p, b.getWorld().getName());
                 yield idx >= 0 && Math.abs(b.getX() - idx * GAP) < RADIUS && Math.abs(b.getZ()) < RADIUS;
@@ -739,7 +952,7 @@ implements Listener {
             Location loc = b.getLocation();
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (loc.getBlock().getType() == Material.AIR) {
-                    Material nextOre = switch (this.random.nextInt(12)) {
+                    Material nextOre = switch (this.random.nextInt(10)) {
                         case 0, 1 -> Material.COAL_ORE;
                         case 2, 3 -> Material.IRON_ORE;
                         case 4 -> Material.GOLD_ORE;
@@ -774,11 +987,34 @@ implements Listener {
                 }, 8L);
             }
         } else if (g.equals("parkour")) {
-            if (p.getLocation().getBlock().getType() == Material.LIGHT_WEIGHTED_PRESSURE_PLATE) {
-                this.checkpoints.put(p.getUniqueId(), p.getLocation());
+            UUID id = p.getUniqueId();
+            this.parkourStart.putIfAbsent(id, System.currentTimeMillis());
+            Location loc = p.getLocation();
+            Block under = loc.clone().subtract(0, 1, 0).getBlock();
+
+            int z = loc.getBlockZ();
+            if (z >= 6) {
+                int estimatedLvl = Math.min(25, Math.max(1, ((z - 6) / 6) + 1));
+                int currentLvl = this.parkourLevel.getOrDefault(id, 0);
+                if (estimatedLvl > currentLvl && (under.getType() == Material.LIME_CONCRETE || under.getType() == Material.EMERALD_BLOCK)) {
+                    this.parkourLevel.put(id, estimatedLvl);
+                    Location cp = new Location(p.getWorld(), loc.getBlockX() + 0.5, loc.getY() + 0.2, loc.getBlockZ() + 0.5, loc.getYaw(), loc.getPitch());
+                    this.checkpoints.put(id, cp);
+                    p.sendTitle("§aLevel " + estimatedLvl + "/25", estimatedLvl % 5 == 0 ? "§eCheckpoint saved!" : "§7Keep going", 5, 25, 5);
+                    p.playSound(loc, Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.2f);
+                }
             }
-            if (p.getLocation().getY() < 45) {
-                p.teleport(this.checkpoints.getOrDefault(p.getUniqueId(), p.getWorld().getSpawnLocation()));
+
+            if (under.getType() == Material.GOLD_BLOCK) {
+                long sec = (System.currentTimeMillis() - this.parkourStart.getOrDefault(id, System.currentTimeMillis())) / 1000L;
+                p.sendTitle("§6§lPARKOUR CLEAR!", "§fTime: §a" + sec + "s", 10, 60, 10);
+                this.parkourLevel.put(id, 25);
+            }
+
+            if (loc.getY() < 45) {
+                Location cp = this.checkpoints.getOrDefault(id, p.getWorld().getSpawnLocation());
+                p.teleport(cp);
+                p.playSound(cp, Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1f);
             }
         } else if ((g.equals("sumo") || g.equals("floorislava")) && p.getLocation().getY() < 45) {
             p.teleport(p.getWorld().getSpawnLocation());
@@ -824,3 +1060,4 @@ implements Listener {
         }
     }
 }
+
