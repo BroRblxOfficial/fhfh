@@ -8,14 +8,26 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - run: mvn -B package
-      - uses: actions/upload-artifact@v4
+
+      - name: Compile and package JAR
+        run: |
+          mkdir -p src/main/java/cz/stepix/hub src/main/resources
+          cp StepixHub.java StepixHub\$Empty.java src/main/java/cz/stepix/hub/
+          cp plugin.yml src/main/resources/
+          mvn -B -f pom.xml package
+
+      - name: Upload StepixHub.jar artifact
+        uses: actions/upload-artifact@v4
         with:
           name: StepixHub-jar
-          path: target/StepixHub-*.jar
+          path: target/StepixHub-0.4.jar
